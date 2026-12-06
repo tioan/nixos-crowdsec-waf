@@ -7,14 +7,18 @@
 #   whitelist; the hub's namespace is refused.
 # - `neverBanLoopback` adds the whitelist parser, and false leaves it out.
 # - The package defaults are this flake's packages.
+# - On 26.05 and 26.11 alike (the crowdsec module's rewrite): the release
+#   is told apart, the AppSec acquisition and the whitelist land where
+#   that release reads them, appsec-configs is created only where the
+#   crowdsec module does not, and the Traefik plugin finds the LAPI.
 { pkgs, module }:
 let
   inherit (pkgs) lib;
   ns = "evaltest";
 
-  eval =
+  evalFull =
     extra:
-    (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+    import (pkgs.path + "/nixos/lib/eval-config.nix") {
       system = "x86_64-linux";
       modules = [
         module
@@ -28,14 +32,20 @@ let
         }
         extra
       ];
-    }).config;
+    };
+  eval = extra: (evalFull extra).config;
+
+  # The 26.11 crowdsec module moved localConfig.* to settings.* (see "NixOS
+  # releases" in the module).
+  newCrowdsec = ((evalFull { }).options.services.crowdsec.settings.type.getSubOptions [ ]) ? config;
+  local = c: if newCrowdsec then c.services.crowdsec.settings else c.services.crowdsec.localConfig;
 
   appsecFiles =
     c:
     lib.filter (n: lib.hasPrefix "/etc/crowdsec/appsec-" n && lib.hasSuffix ".yaml" n) (
       lib.attrNames c.systemd.tmpfiles.settings."11-crowdsec-appsec"
     );
-  enrichNames = c: map (p: p.name) c.services.crowdsec.localConfig.parsers.s02Enrich;
+  enrichNames = c: map (p: p.name) (local c).parsers.s02Enrich;
   # The module's own; the rest of a system (boot loader, file systems)
   # stays undefined.
   failedAssertions =
@@ -54,8 +64,41 @@ let
   };
   noLoopback = eval { services.crowdsecWaf.neverBanLoopback = false; };
   hubNamespace = eval { services.crowdsecWaf.ruleNamespace = lib.mkForce "crowdsecurity"; };
+  onTraefik = eval {
+    services.traefik.enable = true;
+    services.crowdsecWaf.traefik = {
+      enable = true;
+      apiKeyFile = "/run/key";
+    };
+  };
+  tmpfileDirs =
+    c: lib.attrNames (lib.filterAttrs (_: v: v ? d) c.systemd.tmpfiles.settings."11-crowdsec-appsec");
 
   checks = [
+    {
+      # The stable releases this flake tests; detection itself goes by the
+      # options, so an unstable between the two works as well.
+      ok = newCrowdsec == lib.versionAtLeast lib.trivial.release "26.11";
+      msg = "crowdsec module release detected wrongly (release ${lib.trivial.release})";
+    }
+    {
+      ok = map (a: a.source) (local all).acquisitions == [ "appsec" ];
+      msg = "AppSec acquisition missing";
+    }
+    {
+      # The 26.11 module creates appsec-configs itself.
+      ok =
+        tmpfileDirs all
+        == (lib.optional (!newCrowdsec) "/etc/crowdsec/appsec-configs" ++ [ "/etc/crowdsec/appsec-rules" ]);
+      msg = "appsec directories: ${toString (tmpfileDirs all)}";
+    }
+    {
+      # The LAPI address comes from the engine config, which moved in 26.11.
+      ok =
+        onTraefik.services.traefik.dynamicConfigOptions.http.middlewares.${onTraefik.services.crowdsecWaf.traefik.middleware}.plugin.crowdsec.crowdsecLapiHost
+        == "127.0.0.1:8080";
+      msg = "Traefik plugin LAPI host";
+    }
     {
       ok =
         appsecFiles all == [
@@ -87,7 +130,7 @@ let
     }
     {
       ok =
-        (lib.head all.services.crowdsec.localConfig.parsers.s02Enrich).whitelist.cidr == [
+        (lib.head (local all).parsers.s02Enrich).whitelist.cidr == [
           "127.0.0.0/8"
           "::1/128"
         ];

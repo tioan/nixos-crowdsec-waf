@@ -60,6 +60,14 @@
 # `result="unchecked"` in `<prefix>waf_requests_total` on nginx, next to the
 # latency histogram `<prefix>waf_appsec_duration_seconds`.
 #
+# NixOS releases: 26.05 and 26.11. 26.11 rewrote the crowdsec module:
+# `services.crowdsec.localConfig.*` became `services.crowdsec.settings.*`
+# and `settings.general` became `settings.config`. The module tells them
+# apart by the options the crowdsec module declares, not by the release
+# number, so an unstable between the two works as well. 26.11 still
+# declares `localConfig`, as a removed option, so its presence says
+# nothing. Expiry: once 26.05 is out of support, only the 26.11 branches.
+#
 # Credits:
 #  - The nginx glue (lua_shared_dict, init_by_lua, init_worker_by_lua) is
 #    adapted from CrowdSec's cs-nginx-bouncer, nginx/crowdsec_nginx.conf, by
@@ -74,6 +82,7 @@
 #    https://github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin/blob/f9c85b1472d618e9188a025c9b2308d0b27e5321/pkg/configuration/configuration.go
 {
   config,
+  options,
   lib,
   pkgs,
   ...
@@ -82,10 +91,18 @@ let
   inherit (lib) mkOption types;
   cfg = config.services.crowdsecWaf;
 
+  # The 26.11 crowdsec module (see "NixOS releases" above): its settings
+  # carry `config` where 26.05's carry `general`.
+  newCrowdsec = (options.services.crowdsec.settings.type.getSubOptions [ ]) ? config;
+  # Where the engine config and the local items (acquisitions, parsers)
+  # live on this release.
+  csEngine = config.services.crowdsec.settings.${if newCrowdsec then "config" else "general"};
+  csLocal = if newCrowdsec then "settings" else "localConfig";
+
   yaml = pkgs.formats.yaml { };
   json = builtins.toJSON;
 
-  lapiUrl = "http://${config.services.crowdsec.settings.general.api.server.listen_uri}";
+  lapiUrl = "http://${csEngine.api.server.listen_uri}";
 
   bouncer = cfg.luaBouncerPackage;
   luaHttp = pkgs.luajitPackages.lua-resty-http;
@@ -1012,39 +1029,46 @@ in
         services.crowdsec = {
           hub.collections = cfg.hubCollections;
 
-          localConfig.parsers.s02Enrich = lib.optional cfg.neverBanLoopback {
-            name = "${ns}/loopback";
-            description = "Never ban the host's own loopback";
-            whitelist = {
-              reason = "loopback";
-              cidr = [
-                "127.0.0.0/8"
-                "::1/128"
-              ];
+          # One dynamic key: older Nix refuses two that share it.
+          ${csLocal} = {
+            parsers.s02Enrich = lib.optional cfg.neverBanLoopback {
+              name = "${ns}/loopback";
+              description = "Never ban the host's own loopback";
+              whitelist = {
+                reason = "loopback";
+                cidr = [
+                  "127.0.0.0/8"
+                  "::1/128"
+                ];
+              };
             };
-          };
 
-          localConfig.acquisitions = [
-            {
-              source = "appsec";
-              name = "appsec";
-              listen_addr = cfg.listen;
-              path = "/";
-              appsec_configs = cfg.hubAppsecConfigs ++ map (c: c.name) [ ownConfig ];
-              labels.type = "appsec";
-            }
-          ];
+            acquisitions = [
+              {
+                source = "appsec";
+                name = "appsec";
+                listen_addr = cfg.listen;
+                path = "/";
+                appsec_configs = cfg.hubAppsecConfigs ++ map (c: c.name) [ ownConfig ];
+                labels.type = "appsec";
+              }
+            ];
+          };
         };
 
         # Local hub items, linked the way the crowdsec module links its own
-        # localConfig files: crowdsec treats a symlink that does not point into
-        # the hub as a local item. The module creates neither directory.
+        # local files: crowdsec treats a symlink that does not point into
+        # the hub as a local item. The 26.05 module creates neither
+        # directory, the 26.11 one appsec-configs (a second line for it
+        # would make tmpfiles warn about a duplicate).
         systemd.tmpfiles.settings."11-crowdsec-appsec" = {
           "/etc/crowdsec/appsec-rules".d = {
             user = config.services.crowdsec.user;
             group = config.services.crowdsec.group;
             mode = "0750";
           };
+        }
+        // lib.optionalAttrs (!newCrowdsec) {
           "/etc/crowdsec/appsec-configs".d = {
             user = config.services.crowdsec.user;
             group = config.services.crowdsec.group;
@@ -1174,7 +1198,7 @@ in
           logLevel = "WARN";
           crowdsecMode = "stream";
           crowdsecLapiScheme = "http";
-          crowdsecLapiHost = config.services.crowdsec.settings.general.api.server.listen_uri;
+          crowdsecLapiHost = csEngine.api.server.listen_uri;
           crowdsecLapiKeyFile = cfg.traefik.apiKeyFile;
           crowdsecAppsecEnabled = true;
           crowdsecAppsecHost = cfg.listen;

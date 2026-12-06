@@ -151,52 +151,29 @@ let
   };
   bodyLimit = 8192;
   zoneLimit = 50;
-in
-pkgs.testers.runNixOSTest {
-  name = "waf";
-
-  nodes = {
-    server =
-      { config, ... }:
-      {
-        imports = [ module ];
-        virtualisation.memorySize = 2048;
-        networking.firewall.allowedTCPPorts = [
-          80
-          traefikPort
-        ];
-        environment.systemPackages = [
-          pkgs.curl
-          pkgs.jq
-        ];
-
-        # Readable by nginx's root ExecStartPre and by traefik alike.
-        environment.etc."waf-test/key".text = key;
-
-        services.crowdsec = {
-          enable = true;
-          settings.general.api.server.enable = true;
-          settings.general.api.server.listen_uri = "127.0.0.1:8081";
-          settings.lapi.credentialsFile = "/var/lib/crowdsec/state/local_api_credentials.yaml";
-          settings.general.prometheus = {
-            enabled = true;
-            listen_addr = "127.0.0.1";
-            listen_port = 6060;
-          };
+  # The CrowdSec side of the server, for either release of the crowdsec
+  # module (see "NixOS releases" in the module): 26.11 moved
+  # localConfig.* to settings.* and settings.general to settings.config,
+  # and runs the setup in its own unit, crowdsec-setup.
+  crowdsecRelease =
+    { config, options, ... }:
+    let
+      newCrowdsec = (options.services.crowdsec.settings.type.getSubOptions [ ]) ? config;
+      engine = {
+        api.server.enable = true;
+        api.server.listen_uri = "127.0.0.1:8081";
+        prometheus = {
+          enabled = true;
+          listen_addr = "127.0.0.1";
+          listen_port = 6060;
         };
-        environment.etc."waf-test/wrong-key".text = "not-the-bouncer-key";
-
-        # The directories come from the module.
-        systemd.tmpfiles.settings."12-waf-test" = {
-          "/etc/crowdsec/appsec-rules/test-marker.yaml"."L+".argument = "${outOfBandRule}";
-          "/etc/crowdsec/appsec-rules/test-inband.yaml"."L+".argument = "${inBandRule}";
-          "/etc/crowdsec/appsec-configs/test-outofband.yaml"."L+".argument = "${outOfBandConfig}";
-        };
-        services.crowdsec.localConfig.parsers.s00Raw = [ rawParser ];
-        services.crowdsec.localConfig.parsers.s01Parse = [ appsecParser ];
-        services.crowdsec.localConfig.scenarios = [ banScenario ];
+      };
+      local = {
+        parsers.s00Raw = [ rawParser ];
+        parsers.s01Parse = [ appsecParser ];
+        scenarios = [ banScenario ];
         # Without a profile CrowdSec turns no alert into a decision.
-        services.crowdsec.localConfig.profiles = [
+        profiles = [
           {
             name = "ip_ban";
             # Only the test scenario: AppSec's own alerts ban nobody here.
@@ -211,36 +188,98 @@ pkgs.testers.runNixOSTest {
           }
         ];
         # Like the hub's contexts/crowdsecurity/appsec_base.
-        services.crowdsec.localConfig.contexts = [
+        contexts = [
           {
             context.matched_zones = [
               "(match.matched_zones != nil && match.internal != true) ? match.matched_zones : ''"
             ];
           }
         ];
-        # The module's setup runs `cscli hub update`, which needs the
-        # network; an empty index is enough for local items.
-        systemd.services.crowdsec.serviceConfig.ExecStartPre =
-          let
-            # The module's wrapper, which carries the config path.
-            cscli = lib.getExe (
-              lib.findFirst (p: (p.name or "") == "cscli") null config.environment.systemPackages
-            );
-            setup = pkgs.writeShellScript "crowdsec-test-setup" ''
-              set -eu
-              export PATH=${lib.makeBinPath [ pkgs.coreutils ]}
-              mkdir -p /var/lib/crowdsec/state/hub
-              [ -s /var/lib/crowdsec/state/hub/.index.json ] || echo '{}' > /var/lib/crowdsec/state/hub/.index.json
-              if [ ! -s /var/lib/crowdsec/state/local_api_credentials.yaml ]; then
-                ${cscli} machine add test --auto
-              fi
-            '';
-          in
-          # " " clears the ExecStartPre of upstream's packaged unit.
-          lib.mkForce [
-            " "
-            "${setup}"
-          ];
+      };
+      csEngine = config.services.crowdsec.settings.${if newCrowdsec then "config" else "general"};
+      # The module's setup runs `cscli hub update`, which needs the
+      # network; an empty index is enough for local items. On 26.05 the
+      # cscli on the path is the module's wrapper, which carries the config
+      # path; on 26.11 the package's finds /etc/crowdsec/config.yaml itself.
+      cscli =
+        if newCrowdsec then
+          lib.getExe' config.services.crowdsec.package "cscli"
+        else
+          lib.getExe (lib.findFirst (p: (p.name or "") == "cscli") null config.environment.systemPackages);
+      credentials =
+        if newCrowdsec then
+          csEngine.api.client.credentials_path
+        else
+          "/var/lib/crowdsec/state/local_api_credentials.yaml";
+      setup = pkgs.writeShellScript "crowdsec-test-setup" ''
+        set -eu
+        export PATH=${lib.makeBinPath [ pkgs.coreutils ]}
+        mkdir -p ${csEngine.config_paths.hub_dir}
+        [ -s ${csEngine.config_paths.index_path} ] || echo '{}' > ${csEngine.config_paths.index_path}
+        if [ ! -s ${credentials} ]; then
+          ${cscli} machine add test --auto --file ${credentials}
+        fi
+      '';
+    in
+    {
+      services.crowdsec = {
+        enable = true;
+        settings =
+          if newCrowdsec then
+            { config = engine; } // local
+          else
+            {
+              general = engine;
+              lapi.credentialsFile = credentials;
+            };
+        localConfig = lib.mkIf (!newCrowdsec) local;
+      };
+
+      systemd.services =
+        if newCrowdsec then
+          { crowdsec-setup.serviceConfig.ExecStart = lib.mkForce "${setup}"; }
+        else
+          {
+            # " " clears the ExecStartPre of upstream's packaged unit.
+            crowdsec.serviceConfig.ExecStartPre = lib.mkForce [
+              " "
+              "${setup}"
+            ];
+          };
+    };
+in
+pkgs.testers.runNixOSTest {
+  name = "waf";
+
+  nodes = {
+    server =
+      { config, ... }:
+      {
+        imports = [
+          module
+          crowdsecRelease
+        ];
+        virtualisation.memorySize = 2048;
+        networking.firewall.allowedTCPPorts = [
+          80
+          traefikPort
+        ];
+        environment.systemPackages = [
+          pkgs.curl
+          pkgs.jq
+        ];
+
+        # Readable by nginx's root ExecStartPre and by traefik alike.
+        environment.etc."waf-test/key".text = key;
+
+        environment.etc."waf-test/wrong-key".text = "not-the-bouncer-key";
+
+        # The directories come from the module.
+        systemd.tmpfiles.settings."12-waf-test" = {
+          "/etc/crowdsec/appsec-rules/test-marker.yaml"."L+".argument = "${outOfBandRule}";
+          "/etc/crowdsec/appsec-rules/test-inband.yaml"."L+".argument = "${inBandRule}";
+          "/etc/crowdsec/appsec-configs/test-outofband.yaml"."L+".argument = "${outOfBandConfig}";
+        };
 
         services.crowdsecWaf = {
           enable = true;
