@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 (unreleased)
+## v0.2.0 (2026-12-06)
 
 - NixOS 26.11: the module works with the rewritten crowdsec module (`services.crowdsec.settings.*` instead of `localConfig.*`, `settings.config` instead of `settings.general`) and keeps working on 26.05. The release is told apart by the crowdsec module's options.
 - On 26.11 the module no longer declares `/etc/crowdsec/appsec-configs`, which the crowdsec module creates there itself.
