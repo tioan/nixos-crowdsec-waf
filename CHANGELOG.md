@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.0 (unreleased)
+
+- NixOS 26.11: the module works with the rewritten crowdsec module (`services.crowdsec.settings.*` instead of `localConfig.*`, `settings.config` instead of `settings.general`) and keeps working on 26.05. The release is told apart by the crowdsec module's options.
+- On 26.11 the module no longer declares `/etc/crowdsec/appsec-configs`, which the crowdsec module creates there itself.
+- New input `nixpkgs-next` (nixos-26.11), only for the checks `eval-next` and `vm-next`; consumers can point it at their own nixpkgs with `follows`.
+
 ## v0.1.0 (2026-12-04)
 
 First release.

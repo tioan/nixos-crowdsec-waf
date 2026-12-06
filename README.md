@@ -19,7 +19,7 @@ CrowdSec on its own reads the access logs after the fact. It bans a scanner once
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    crowdsec-waf.url = "github:tioan/nixos-crowdsec-waf/v0.1.0";
+    crowdsec-waf.url = "github:tioan/nixos-crowdsec-waf/v0.2.0";
     crowdsec-waf.inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -36,6 +36,8 @@ CrowdSec on its own reads the access logs after the fact. It bans a scanner once
     };
 }
 ```
+
+NixOS 26.05 and 26.11 both work. 26.11 rewrote the crowdsec module (`localConfig.*` became `settings.*`, `settings.general` became `settings.config`); the module tells the two apart by the options the crowdsec module declares and writes its acquisition and whitelist where that release reads them.
 
 The host runs CrowdSec with its local API (`services.crowdsec`, from nixpkgs). Register a bouncer and put its key into a file only root can read (sops-nix, agenix, ...):
 
@@ -176,7 +178,10 @@ The probe is a command, `waf-appsec-probe [key file]`, that prints Prometheus te
 ```sh
 nix flake check                                   # module evaluation, on Linux and macOS
 nix build .#checks.x86_64-linux.vm -L             # NixOS VM test, needs x86_64-linux with KVM
+nix build .#checks.x86_64-linux.vm-next -L        # the same against NixOS 26.11
 ```
+
+Each check exists twice: against `nixpkgs` (NixOS 26.05) and, with the suffix `-next`, against `nixpkgs-next` (NixOS 26.11). The module itself never reads `nixpkgs-next`; a consumer with its own 26.11 input can point it there (`crowdsec-waf.inputs.nixpkgs-next.follows = "<that input>"`) to keep a second nixpkgs out of its lock file.
 
 The VM test runs CrowdSec, nginx and Traefik on one host without network access (no hub: local rules stand in for the hub's) and covers block and detect per name, exclusions and skipped inspection, the server-block naming over HTTP/1.1 and HTTP/2, the counters, large requests and bodies over 10 MiB, the probe, fail open with CrowdSec stopped and with an AppSec that never answers, and the loopback whitelist.
 

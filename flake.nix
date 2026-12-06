@@ -2,9 +2,13 @@
   description = "A web application firewall for NixOS: CrowdSec's AppSec in front of nginx (OpenResty) and Traefik, with per-name block/detect modes";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  # Only for the checks against the next release (eval-next, vm-next): the
+  # module supports both while 26.05 is current. Consumers can point it at
+  # their own (`inputs.nixpkgs-next.follows`).
+  inputs.nixpkgs-next.url = "github:NixOS/nixpkgs/nixos-26.11";
 
   outputs =
-    { nixpkgs, ... }:
+    { nixpkgs, nixpkgs-next, ... }:
     let
       inherit (nixpkgs) lib;
       systems = [
@@ -28,25 +32,25 @@
         crowdsec-traefik-plugin = pkgs.callPackage ./pkgs/crowdsec-traefik-plugin.nix { };
       });
 
-      checks =
-        forSystems (pkgs: {
-          # Module evaluation, no VM.
-          eval = import ./tests/eval.nix { inherit pkgs module; };
-        })
-        // {
-          x86_64-linux = {
-            eval = import ./tests/eval.nix {
-              pkgs = nixpkgs.legacyPackages.x86_64-linux;
-              inherit module;
+      # Each test against both releases: nixpkgs (26.05) and nixpkgs-next
+      # (26.11), the latter as eval-next and vm-next.
+      checks = lib.genAttrs systems (
+        system:
+        let
+          tests =
+            suffix: pkgs:
+            {
+              # Module evaluation, no VM.
+              "eval${suffix}" = import ./tests/eval.nix { inherit pkgs module; };
+            }
+            // lib.optionalAttrs (system == "x86_64-linux") {
+              # NixOS VM test: CrowdSec, nginx and Traefik on one host, a client
+              # sending good and bad requests.
+              "vm${suffix}" = import ./tests/vm.nix { inherit pkgs module; };
             };
-            # NixOS VM test: CrowdSec, nginx and Traefik on one host, a client
-            # sending good and bad requests.
-            vm = import ./tests/vm.nix {
-              pkgs = nixpkgs.legacyPackages.x86_64-linux;
-              inherit module;
-            };
-          };
-        };
+        in
+        tests "" nixpkgs.legacyPackages.${system} // tests "-next" nixpkgs-next.legacyPackages.${system}
+      );
 
       formatter = forSystems (pkgs: pkgs.nixfmt-tree);
     };
