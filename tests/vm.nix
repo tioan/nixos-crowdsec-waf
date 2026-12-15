@@ -67,7 +67,7 @@ let
       "SecRuleEngine On"
       "SecRequestBodyAccess On"
       ''SecRule REQUEST_HEADERS:Content-Type "@rx ^application/x-www-form-urlencoded" "id:900000,phase:1,pass,nolog,ctl:requestBodyProcessor=URLENCODED"''
-      ''SecRule ARGS|REQUEST_COOKIES "@contains marker" "id:900001,phase:2,deny,log,msg:'test marker'"''
+      ''SecRule ARGS|REQUEST_COOKIES "@contains marker" "id:900001,phase:2,deny,log,msg:'test marker',tag:'OWASP_CRS'"''
     ];
   };
   outOfBandConfig = yaml.generate "test-config.yaml" {

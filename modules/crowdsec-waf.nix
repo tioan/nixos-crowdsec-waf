@@ -307,17 +307,19 @@ let
         apply = [ "DisableBodyInspection()" ];
       }
     ]
-    # The CRS is one rule (`crsRule`) loaded in both passes once a name runs
-    # it in band: every other name loses the in-band copy, the in-band
+    # The CRS is one hub rule (`crsRule`) loaded in both passes once a name
+    # runs it in band: every other name loses the in-band copy, the in-band
     # names the out-of-band one, so a request is judged by the CRS once.
+    # The rules inside are seclang ones (named native_rule:<id>), which
+    # only a tag (`crsTag`) or an ID can remove, not the hub rule's name.
     ++ lib.optionals anyCrsInBand [
       {
         filter = "IsInBand && !(${hostIn crsInBandNames})";
-        apply = [ "RemoveInBandRuleByName(${json cfg.crsRule})" ];
+        apply = [ "RemoveInBandRuleByTag(${json cfg.crsTag})" ];
       }
       {
         filter = "IsOutBand && ${hostIn crsInBandNames}";
-        apply = [ "RemoveOutBandRuleByName(${json cfg.crsRule})" ];
+        apply = [ "RemoveOutBandRuleByTag(${json cfg.crsTag})" ];
       }
     ]
     ++ lib.concatLists (
@@ -817,6 +819,15 @@ in
       description = ''
         The hub's AppSec rule that holds the OWASP CRS. Out of band for
         every name; in band for the names with `crsInBand`.
+      '';
+    };
+
+    crsTag = mkOption {
+      type = types.str;
+      default = "OWASP_CRS";
+      description = ''
+        Tag every rule of `crsRule` carries (the CRS sets `OWASP_CRS`);
+        how the module takes the CRS out of the pass a name does not use.
       '';
     };
 
