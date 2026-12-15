@@ -303,12 +303,19 @@ pkgs.testers.runNixOSTest {
               }
             ];
           };
+          # The marker rule stands in for the CRS here, in band for these two
+          # names only.
+          crsRule = "test/marker";
+          hosts."crs-block.test".crsInBand = "block";
+          hosts."crs-detect.test".crsInBand = "detect";
           hosts."detect.test".mode = "detect";
           hosts."t-detect.test".mode = "detect";
           nginx = {
             vhosts = [
               "block.test"
               "detect.test"
+              "crs-block.test"
+              "crs-detect.test"
             ];
             apiKeyFile = "/etc/waf-test/key";
           };
@@ -323,6 +330,8 @@ pkgs.testers.runNixOSTest {
           virtualHosts = {
             "block.test".locations."/".proxyPass = backend;
             "detect.test".locations."/".proxyPass = backend;
+            "crs-block.test".locations."/".proxyPass = backend;
+            "crs-detect.test".locations."/".proxyPass = backend;
             # Room for the bodies over AppSec's maximum.
             # http2: cleartext HTTP/2 next to HTTP/1.1 on the same port
             # (nginx tells them apart by the preface), for the Host subtest.
@@ -415,6 +424,25 @@ pkgs.testers.runNixOSTest {
         expect("block.test", "/remote.php", "200")
         expect("block.test", "/upload/a.php", "200", method="PUT")
         expect("block.test", "/upload/a.php", "403", method="GET")
+
+    with subtest("nginx: the CRS in band for chosen names only"):
+        # The marker rule stands in for the CRS: out of band for every name,
+        # in band where crsInBand is set.
+        server.wait_until_succeeds(
+            "curl -s -o /dev/null -w '%{http_code}' -H 'Host: crs-block.test' 'http://127.0.0.1/?q=marker' | grep -qx 403",
+            timeout=60,
+        )
+        expect("crs-block.test", "/?q=fine", "200")
+        expect("crs-detect.test", "/?q=marker", "200")
+        # Out of band only (no crsInBand): the match cannot refuse.
+        expect("block.test", "/?q=marker", "200")
+        # A CRS match in band is a 403 and nothing more: it feeds no ban.
+        for _ in range(8):
+            expect("crs-block.test", "/?q=marker", "403")
+        server.sleep(5)
+        out = server.succeed("cscli decisions list -o json")
+        assert "${nodes.client.networking.primaryIPv6Address}" not in out, out
+        expect("crs-block.test", "/?q=fine", "200")
 
     with subtest("nginx: detect lets the request through, the alert stays"):
         expect("detect.test", "/probe.php", "200")

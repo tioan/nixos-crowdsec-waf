@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `hosts.<name>.crsInBand` (`off`, `detect`, `block`; default `off`): runs the OWASP CRS in band for chosen names, so a match is answered with a 403 right away instead of counting towards a ban out of band. The CRS rule is loaded in both passes and removed where it is not wanted, so every request is judged by it once. A CRS-only match in band feeds no ban scenario. `exclusions.*.crsIds` apply in band too. New option `crsRule`. Way back: set the name to `off`.
+
 ## v0.2.0 – 2026-12-06
 
 - NixOS 26.11: the module works with the rewritten crowdsec module (`services.crowdsec.settings.*` instead of `localConfig.*`, `settings.config` instead of `settings.general`) and keeps working on 26.05. The release is told apart by the crowdsec module's options.

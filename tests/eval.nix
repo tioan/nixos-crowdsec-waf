@@ -6,6 +6,8 @@
 # - `ruleNamespace` names the rule and config files and the loopback
 #   whitelist; the hub's namespace is refused.
 # - `neverBanLoopback` adds the whitelist parser, and false leaves it out.
+# - `hosts.<name>.crsInBand` defaults to off, takes the three stages and
+#   refuses anything else; `crsRule` defaults to the hub's CRS rule.
 # - The package defaults are this flake's packages.
 # - On 26.05 and 26.11 alike (the crowdsec module's rewrite): the release
 #   is told apart, the AppSec acquisition and the whitelist land where
@@ -71,6 +73,17 @@ let
       apiKeyFile = "/run/key";
     };
   };
+  crsStages = eval {
+    services.crowdsecWaf.hosts = {
+      "a.test".crsInBand = "detect";
+      "b.test".crsInBand = "block";
+      "c.test" = { };
+    };
+  };
+  crsBad = builtins.tryEval (
+    (eval { services.crowdsecWaf.hosts."a.test".crsInBand = "maybe"; })
+    .services.crowdsecWaf.hosts."a.test".crsInBand
+  );
   tmpfileDirs =
     c: lib.attrNames (lib.filterAttrs (_: v: v ? d) c.systemd.tmpfiles.settings."11-crowdsec-appsec");
 
@@ -147,6 +160,28 @@ let
     {
       ok = lib.any (lib.hasInfix "hub's namespace") (failedAssertions hubNamespace);
       msg = "ruleNamespace = crowdsecurity is not refused";
+    }
+    {
+      ok =
+        map (n: crsStages.services.crowdsecWaf.hosts.${n}.crsInBand) [
+          "a.test"
+          "b.test"
+          "c.test"
+        ] == [
+          "detect"
+          "block"
+          "off"
+        ]
+        && failedAssertions crsStages == [ ];
+      msg = "crsInBand stages and default";
+    }
+    {
+      ok = !crsBad.success;
+      msg = "crsInBand = maybe is not refused";
+    }
+    {
+      ok = all.services.crowdsecWaf.crsRule == "crowdsecurity/crs";
+      msg = "crsRule default";
     }
     {
       ok =
