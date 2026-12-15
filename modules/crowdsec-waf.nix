@@ -132,6 +132,15 @@ let
     if cfg.mode == "block" then hostIn (namesIn "detect") else "!(${hostIn (namesIn "block")})";
   anyDetect = cfg.mode == "detect" || namesIn "detect" != [ ];
 
+  # Names that run the CRS in band (option `hosts.<name>.crsInBand`), by
+  # stage. Out of band, the CRS runs for every other name.
+  crsNamesIn = stage: lib.attrNames (lib.filterAttrs (_: h: h.crsInBand == stage) cfg.hosts);
+  crsInBandNames = crsNamesIn "detect" ++ crsNamesIn "block";
+  anyCrsInBand = crsInBandNames != [ ];
+  # Rules that are only a CRS (or other native seclang) match, as opposed
+  # to the hub's and the module's own rules.
+  onlyNativeRules = ''all(evt.Appsec.MatchedRules, {#.name startsWith "native_rule:"})'';
+
   # Conditions of one exclusion entry, as an expr fragment.
   exclusionFilter =
     name: e:
@@ -257,7 +266,7 @@ let
   ownConfig = {
     name = "${ns}/appsec";
     default_remediation = "ban";
-    inband_rules = lib.optional (ownRules != [ ]) "${ns}/*";
+    inband_rules = lib.optional (ownRules != [ ]) "${ns}/*" ++ lib.optional anyCrsInBand cfg.crsRule;
     # CRS 980099 and 980170 only report the anomaly scores. Under AppSec
     # the score variables are not expanded: 980099 logs a strconv.Atoi
     # error, 980170 raises an alert "Anomaly Scores: ... blocking=tx...."
@@ -273,6 +282,12 @@ let
         apply = [
           "RemoveOutBandRuleByID(980099)"
           "RemoveOutBandRuleByID(980170)"
+        ]
+        ++ lib.optionals anyCrsInBand [
+          "RemoveInBandRuleByID(980099)"
+          "RemoveInBandRuleByID(980170)"
+        ]
+        ++ [
           "SetBodySizeExceededAction(${json "partial"})"
         ];
       }
@@ -292,6 +307,21 @@ let
         apply = [ "DisableBodyInspection()" ];
       }
     ]
+    # The CRS is one hub rule (`crsRule`) loaded in both passes once a name
+    # runs it in band: every other name loses the in-band copy, the in-band
+    # names the out-of-band one, so a request is judged by the CRS once.
+    # The rules inside are seclang ones (named native_rule:<id>), which
+    # only a tag (`crsTag`) or an ID can remove, not the hub rule's name.
+    ++ lib.optionals anyCrsInBand [
+      {
+        filter = "IsInBand && !(${hostIn crsInBandNames})";
+        apply = [ "RemoveInBandRuleByTag(${json cfg.crsTag})" ];
+      }
+      {
+        filter = "IsOutBand && ${hostIn crsInBandNames}";
+        apply = [ "RemoveOutBandRuleByTag(${json cfg.crsTag})" ];
+      }
+    ]
     ++ lib.concatLists (
       lib.mapAttrsToList (
         name: h:
@@ -304,6 +334,10 @@ let
           ++ lib.optional (e.crsIds != [ ]) {
             filter = "IsOutBand && ${exclusionFilter name e}";
             apply = map (i: "RemoveOutBandRuleByID(${toString i})") e.crsIds;
+          }
+          ++ lib.optional (e.crsIds != [ ] && h.crsInBand != "off") {
+            filter = "IsInBand && ${exclusionFilter name e}";
+            apply = map (i: "RemoveInBandRuleByID(${toString i})") e.crsIds;
           }
         ) h.exclusions
         ++ lib.optional (h.allowedMethods != null) {
@@ -323,6 +357,26 @@ let
       {
         filter = "sum(map(evt.Appsec.MatchedRules, len(#.matched_zones ?? []))) > ${toString cfg.alertMaxMatchedZones}";
         apply = [ "CancelAlert()" ];
+      }
+    ]
+    # CRS matches in band: the 403 (block) or nothing at all (detect) for
+    # the request, but no event for the ban scenarios - one odd request of
+    # a user must not ban the user's address. Only requests that no other
+    # rule matched; a request the hub's or the own rules refuse is a
+    # block-mode match like any other. In detect the alert stays.
+    ++ lib.optionals (crsNamesIn "detect" != [ ]) [
+      {
+        filter = "IsInBand && ${hostIn (crsNamesIn "detect")} && ${onlyNativeRules}";
+        apply = [
+          "SetRemediation(\"allow\")"
+          "CancelEvent()"
+        ];
+      }
+    ]
+    ++ lib.optionals (crsNamesIn "block" != [ ]) [
+      {
+        filter = "IsInBand && ${hostIn (crsNamesIn "block")} && ${onlyNativeRules}";
+        apply = [ "CancelEvent()" ];
       }
     ]
     ++ lib.optionals anyDetect [
@@ -759,6 +813,24 @@ in
       '';
     };
 
+    crsRule = mkOption {
+      type = types.str;
+      default = "crowdsecurity/crs";
+      description = ''
+        The hub's AppSec rule that holds the OWASP CRS. Out of band for
+        every name; in band for the names with `crsInBand`.
+      '';
+    };
+
+    crsTag = mkOption {
+      type = types.str;
+      default = "OWASP_CRS";
+      description = ''
+        Tag every rule of `crsRule` carries (the CRS sets `OWASP_CRS`);
+        how the module takes the CRS out of the pass a name does not use.
+      '';
+    };
+
     hubCollections = mkOption {
       type = types.listOf types.str;
       default = [
@@ -824,6 +896,26 @@ in
               description = "Mode for this name; null follows `services.crowdsecWaf.mode`.";
             };
 
+            crsInBand = mkOption {
+              type = types.enum [
+                "off"
+                "detect"
+                "block"
+              ];
+              default = "off";
+              description = ''
+                Run the OWASP CRS in band for this name. Off: out of band
+                only, the CRS cannot block, but an address is banned after
+                five matches. Block: a match is answered with a 403 right
+                away; it feeds no ban scenario (an odd request of a real
+                user must not ban the address), unless another rule
+                matched too. Detect: the same, but the request goes
+                through; the alert stays. Start with detect and watch the
+                alerts and the rule metrics. The way back is `off`.
+                `exclusions.*.crsIds` then apply in band as well.
+              '';
+            };
+
             exclusions = mkOption {
               default = [ ];
               description = ''
@@ -841,7 +933,7 @@ in
                     crsIds = mkOption {
                       type = types.listOf types.ints.positive;
                       default = [ ];
-                      description = "Out-of-band (CRS) rules, by ID. They cannot block, but enough matches ban.";
+                      description = "CRS rules, by ID. Out of band they cannot block, but enough matches ban; with `crsInBand` they are dropped in band as well.";
                     };
                     paths = mkOption {
                       type = types.listOf types.str;
